@@ -13,13 +13,13 @@ import threading
 import time
 import uuid
 
- import bcrypt
+import bcrypt
 
 from fastapi import (
     Depends, FastAPI, Header, HTTPException, Request,
     WebSocket, WebSocketDisconnect
 )
- from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field
 
 
 # --------------------------------------------------
@@ -27,8 +27,8 @@ from fastapi import (
 
 DB_PATH = "khmarka.db"
 
- USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
- MAX_BODY = 64 * 1024
+USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
+MAX_BODY = 64 * 1024
 
  
 # --------------------------------------------------
@@ -140,7 +140,7 @@ def new_token(username: str) -> str:
     return token
 
 
- def user_from_token(token: str | None):
+def user_from_token(token: str | None):
     if not token:
         return None
 
@@ -211,7 +211,7 @@ class LoginIn(BaseModel):
     password: str
 
 
- # --------------------------------------------------
+# --------------------------------------------------
 # FastAPI
 
 app = FastAPI(title="Хмарка")
@@ -225,7 +225,7 @@ def root():
     }
 
 
- # --------------------------------------------------
+# --------------------------------------------------
 # Реєстрація
 
 @app.post("/register")
