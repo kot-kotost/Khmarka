@@ -201,7 +201,7 @@ def register_fail(ip: str):
 
 class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=20)
-     password: str = Field(min_length=8, max_length=128)
+    password: str = Field(min_length=8, max_length=128)
     public_key: str = Field(min_length=20, max_length=200)
     key_backup: str | None = Field(default=None, max_length=4000)
 
@@ -232,13 +232,13 @@ def root():
 def register(data: RegisterIn, request: Request):
 
     username = data.username.lower()
-     if not USERNAME_RE.match(username):
+    if not USERNAME_RE.match(username):
         raise HTTPException(
             400,
             "Нік: 3-20 символів, лише a-z, 0-9 та _"
         )
 
-     if run(
+    if run(
         "SELECT 1 FROM users WHERE username=?",
         (username,),
         fetch="one"
@@ -248,7 +248,7 @@ def register(data: RegisterIn, request: Request):
             "Цей нік уже зайнятий"
         )
 
-     pw_hash = bcrypt.hashpw(
+    pw_hash = bcrypt.hashpw(
         prep_password(data.password),
         bcrypt.gensalt()
     )
@@ -312,7 +312,7 @@ def login(data: LoginIn, request: Request):
             "Невірний нік або пароль"
         )
 
-     return {
+    return {
         "username": username,
         "token": new_token(username),
         "public_key": row["public_key"],
