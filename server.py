@@ -2,7 +2,6 @@
 Хмарка — сервер месенджера.
 
 Повідомлення зберігаються тільки в зашифрованому вигляді.
-Додано підтвердження електронної пошти.
 """
 
 import base64
@@ -14,16 +13,13 @@ import threading
 import time
 import uuid
 
-from pathlib import Path
-
-import bcrypt
+ import bcrypt
 
 from fastapi import (
     Depends, FastAPI, Header, HTTPException, Request,
     WebSocket, WebSocketDisconnect
 )
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
+ from pydantic import BaseModel, Field
 
 
 # --------------------------------------------------
@@ -31,16 +27,10 @@ from pydantic import BaseModel, Field
 
 DB_PATH = "khmarka.db"
 
-EXTRAS_DIR = Path(__file__).parent / "Extras"
+ USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
+ MAX_BODY = 64 * 1024
 
-USERNAME_RE = re.compile(r"^[a-z0-9_]{3,20}$")
-EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-MAX_BODY = 64 * 1024
-
-VERIFY_LIFETIME = 30 * 60
-
-
+ 
 # --------------------------------------------------
 # База даних
 
@@ -150,25 +140,7 @@ def new_token(username: str) -> str:
     return token
 
 
-def new_verification_token(username: str) -> str:
-    token = secrets.token_urlsafe(32)
-
-    run(
-        """
-        INSERT INTO verification_tokens(token_hash, username, expires)
-        VALUES(?,?,?)
-        """,
-        (
-            hash_token(token),
-            username,
-            time.time() + VERIFY_LIFETIME
-        )
-    )
-
-    return token
-
-
-def user_from_token(token: str | None):
+ def user_from_token(token: str | None):
     if not token:
         return None
 
@@ -229,8 +201,7 @@ def register_fail(ip: str):
 
 class RegisterIn(BaseModel):
     username: str = Field(min_length=3, max_length=20)
-    email: str = Field(min_length=5, max_length=254)
-    password: str = Field(min_length=8, max_length=128)
+     password: str = Field(min_length=8, max_length=128)
     public_key: str = Field(min_length=20, max_length=200)
     key_backup: str | None = Field(default=None, max_length=4000)
 
@@ -240,11 +211,7 @@ class LoginIn(BaseModel):
     password: str
 
 
-class VerifyIn(BaseModel):
-    token: str
-
-
-# --------------------------------------------------
+ # --------------------------------------------------
 # FastAPI
 
 app = FastAPI(title="Хмарка")
@@ -258,95 +225,20 @@ def root():
     }
 
 
-# --------------------------------------------------
-# Сторінка підтвердження
-
-@app.get("/verify")
-def verify_page():
-    file = EXTRAS_DIR / "verify.html"
-
-    if not file.exists():
-        raise HTTPException(
-            404,
-            "Файл verify.html не знайдено"
-        )
-
-    return FileResponse(file)
-
-
-# --------------------------------------------------
-# Підтвердження пошти
-
-@app.post("/verify/confirm")
-def confirm_email(data: VerifyIn):
-
-    token_hash = hash_token(data.token)
-
-    row = run(
-        """
-        SELECT username, expires
-        FROM verification_tokens
-        WHERE token_hash=?
-        """,
-        (token_hash,),
-        fetch="one"
-    )
-
-    if not row:
-        raise HTTPException(
-            400,
-            "Посилання недійсне або вже використане"
-        )
-
-    if row["expires"] < time.time():
-        run(
-            "DELETE FROM verification_tokens WHERE token_hash=?",
-            (token_hash,)
-        )
-
-        raise HTTPException(
-            400,
-            "Термін дії посилання минув"
-        )
-
-    run(
-        "UPDATE users SET verified=1 WHERE username=?",
-        (row["username"],)
-    )
-
-    run(
-        "DELETE FROM verification_tokens WHERE token_hash=?",
-        (token_hash,)
-    )
-
-    return {
-        "ok": True,
-        "message": "Електронну пошту підтверджено!"
-    }
-
-
-# --------------------------------------------------
+ # --------------------------------------------------
 # Реєстрація
 
 @app.post("/register")
 def register(data: RegisterIn, request: Request):
 
     username = data.username.lower()
-    email = data.email.strip().lower()
-
-    if not USERNAME_RE.match(username):
+     if not USERNAME_RE.match(username):
         raise HTTPException(
             400,
             "Нік: 3-20 символів, лише a-z, 0-9 та _"
         )
 
-    if not EMAIL_RE.match(email):
-        raise HTTPException(
-            400,
-            "Неправильна електронна пошта"
-        )
-
-    if run(
+     if run(
         "SELECT 1 FROM users WHERE username=?",
         (username,),
         fetch="one"
@@ -356,17 +248,7 @@ def register(data: RegisterIn, request: Request):
             "Цей нік уже зайнятий"
         )
 
-    if run(
-        "SELECT 1 FROM users WHERE email=?",
-        (email,),
-        fetch="one"
-    ):
-        raise HTTPException(
-            409,
-            "Ця електронна пошта вже використовується"
-        )
-
-    pw_hash = bcrypt.hashpw(
+     pw_hash = bcrypt.hashpw(
         prep_password(data.password),
         bcrypt.gensalt()
     )
@@ -378,36 +260,22 @@ def register(data: RegisterIn, request: Request):
             pw_hash,
             public_key,
             key_backup,
-            created,
-            email,
-            verified
+            created
         )
-        VALUES(?,?,?,?,?,?,0)
+        VALUES(?,?,?,?,?)
         """,
         (
             username,
             pw_hash,
             data.public_key,
             data.key_backup,
-            time.time(),
-            email
+            time.time()
         )
-    )
-
-    verify_token = new_verification_token(username)
-
-    # ТІЛЬКИ ДЛЯ ЛОКАЛЬНОГО ТЕСТУВАННЯ.
-    verify_url = (
-        f"http://127.0.0.1:8000/verify"
-        f"?token={verify_token}"
     )
 
     return {
         "username": username,
-        "email": email,
-        "verified": False,
-        "message": "Перевір електронну пошту",
-        "dev_verification_url": verify_url
+        "message": "Акаунт успішно створено"
     }
 
 
@@ -444,13 +312,7 @@ def login(data: LoginIn, request: Request):
             "Невірний нік або пароль"
         )
 
-    if not row["verified"]:
-        raise HTTPException(
-            403,
-            "Спочатку підтверди електронну пошту"
-        )
-
-    return {
+     return {
         "username": username,
         "token": new_token(username),
         "public_key": row["public_key"],
