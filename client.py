@@ -98,6 +98,17 @@ def account_id(server: str, username: str) -> str:
     return hashlib.sha256(f"{normalized}|{username.strip().lower()}".encode()).hexdigest()
 
 
+def get_private_key(server: str, username: str):
+    """Отримує ключ акаунта; переносить старий ключ username-only у новий запис."""
+    aid = account_id(server, username)
+    value = keyring.get_password(APP_NAME, aid)
+    if not value:
+        value = keyring.get_password(APP_NAME, username)
+        if value:
+            keyring.set_password(APP_NAME, aid, value)
+    return value
+
+
 def resolve_key(server: str, username: str, password: str, data: dict) -> str:
     """Знаходить приватний ключ конкретного акаунта або відновлює його з бекапу."""
     cands = []
@@ -723,7 +734,7 @@ class MainWindow(QWidget):
     def __init__(self, ctrl, session):
         super().__init__()
         self.ctrl, self.s, self.me = ctrl, session, session["username"]
-        self.priv = PrivateKey(b64d(keyring.get_password(APP_NAME, account_id(session["server"], self.me))))
+        self.priv = PrivateKey(b64d(get_private_key(session["server"], self.me)))
         self.hist = History(account_id(session["server"], self.me))
         self.peer = None
         self.bubbles = {}
@@ -1104,7 +1115,10 @@ class Controller(QObject):
         if self.auth:
             self.auth.close()
             self.auth = None
-        self.open_main(data, show=True)
+        if self.main:
+            self.switch_account(data)
+        else:
+            self.open_main(data, show=True)
 
     def remember_and_open(self, session, show=True):
         remember_account(session)
