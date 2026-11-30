@@ -92,10 +92,18 @@ def open_backup(backup: str, password: str) -> bytes:
     return secret.SecretBox(_kdf(password, raw[:n])).decrypt(raw[n:])
 
 
-def resolve_key(username: str, password: str, data: dict) -> str:
-    """Знаходить приватний ключ: з Credential Manager або з бекапу на сервері."""
+def account_id(server: str, username: str) -> str:
+    import hashlib
+    normalized = server.strip().rstrip("/").lower()
+    return hashlib.sha256(f"{normalized}|{username.strip().lower()}".encode()).hexdigest()
+
+
+def resolve_key(server: str, username: str, password: str, data: dict) -> str:
+    """Знаходить приватний ключ конкретного акаунта або відновлює його з бекапу."""
     cands = []
-    local = keyring.get_password(APP_NAME, username)
+    local = keyring.get_password(APP_NAME, account_id(server, username))
+    if not local:  # сумісність зі старими версіями
+        local = keyring.get_password(APP_NAME, username)
     if local:
         cands.append(b64d(local))
     if data.get("key_backup"):
@@ -246,6 +254,37 @@ class WsClient:
 
 # ============================================================ локальні дані
 SESSION_FILE = DATA_DIR / "session.json"
+ACCOUNTS_FILE = DATA_DIR / "accounts.json"
+SESSION_SERVICE = APP_NAME + "_sessions"
+
+
+def remember_account(session: dict):
+    """Зберігає токен у Windows Credential Manager, а метадані — локально."""
+    aid = account_id(session["server"], session["username"])
+    keyring.set_password(SESSION_SERVICE, aid, session["token"])
+    try:
+        accounts = json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        accounts = []
+    accounts = [a for a in accounts if a.get("id") != aid]
+    accounts.append({"id": aid, "server": session["server"], "username": session["username"]})
+    ACCOUNTS_FILE.write_text(json.dumps(accounts, ensure_ascii=False, indent=2), encoding="utf-8")
+    save_session({"server": session["server"], "username": session["username"], "account_id": aid})
+
+
+def saved_accounts():
+    try:
+        entries = json.loads(ACCOUNTS_FILE.read_text(encoding="utf-8"))
+    except Exception:
+        entries = []
+    result = []
+    for a in entries:
+        token = keyring.get_password(SESSION_SERVICE, a.get("id", ""))
+        if token:
+            result.append({**a, "token": token})
+    return result
+
+
 RANK = {"pending": 0, "failed": 0, "sent": 1, "delivered": 2, "read": 3}
 
 
@@ -264,7 +303,7 @@ def save_session(data: dict):
 class History:
     def __init__(self, username: str):
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        self.db = sqlite3.connect(DATA_DIR / f"history_{username}.db")
+        self.db = sqlite3.connect(DATA_DIR / f"history_{account_id('local', username)[:20]}.db")
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS contacts(username TEXT PRIMARY KEY, public_key TEXT NOT NULL);
@@ -609,11 +648,11 @@ class AuthWindow(QWidget):
                 data = http("POST", server, "/register", {
                     "username": u, "email": em, "password": p, "public_key": b64e(priv.public_key),
                     "key_backup": make_backup(bytes(priv), p)})
-                return {"registered": True, "username": data["username"], "email": data.get("email", em),
+                return {"registered": True, "server": server, "username": data["username"], "email": data.get("email", em),
                         "dev_url": data.get("dev_verification_url", ""), "priv": b64e(priv)}
             data = http("POST", server, "/login", {"username": u, "password": p})
             return {"server": server, "username": data["username"], "token": data["token"],
-                    "priv": resolve_key(data["username"], p, data)}
+                    "priv": resolve_key(server, data["username"], p, data)}
 
         run_bg(work, self.finish)
 
@@ -627,7 +666,7 @@ class AuthWindow(QWidget):
             return
         if res.get("registered"):
             try:  # акаунт уже створено, ключ зберігаємо одразу
-                keyring.set_password(APP_NAME, res["username"], res.pop("priv"))
+                keyring.set_password(APP_NAME, account_id(self.server_url(), res["username"]), res.pop("priv"))
             except Exception as e:  # noqa: BLE001
                 self.err.setText(f"Не вдалося зберегти ключ у Windows: {e}")
                 return
@@ -639,7 +678,7 @@ class AuthWindow(QWidget):
             self.err.setText(f"Лист надіслано на {res['email']}. Відкрий посилання з листа, потім увійди.")
             return
         try:
-            keyring.set_password(APP_NAME, res["username"], res.pop("priv"))
+            keyring.set_password(APP_NAME, account_id(res["server"], res["username"]), res.pop("priv"))
         except Exception as e:  # noqa: BLE001
             self.err.setText(f"Не вдалося зберегти ключ у Windows: {e}")
             return
@@ -684,8 +723,8 @@ class MainWindow(QWidget):
     def __init__(self, ctrl, session):
         super().__init__()
         self.ctrl, self.s, self.me = ctrl, session, session["username"]
-        self.priv = PrivateKey(b64d(keyring.get_password(APP_NAME, self.me)))
-        self.hist = History(self.me)
+        self.priv = PrivateKey(b64d(keyring.get_password(APP_NAME, account_id(session["server"], self.me))))
+        self.hist = History(account_id(session["server"], self.me))
         self.peer = None
         self.bubbles = {}
         self.typing_sent = 0.0
@@ -737,6 +776,14 @@ class MainWindow(QWidget):
         self.act_auto.setChecked(autostart_enabled())
         self.act_auto.toggled.connect(self.toggle_autostart)
         menu.addSeparator()
+        account_menu = menu.addMenu("Перемкнути акаунт")
+        for saved in saved_accounts():
+            label = f'{saved["username"]} — {saved["server"]}'
+            action = account_menu.addAction(label)
+            action.triggered.connect(lambda checked=False, item=saved: self.ctrl.switch_account(item))
+        account_menu.addSeparator()
+        account_menu.addAction("Додати / увійти в інший акаунт").triggered.connect(
+            lambda: self.ctrl.open_auth(prefill={"server": self.s["server"], "username": ""}))
         menu.addAction("Вийти з акаунта").triggered.connect(lambda: self.ctrl.logout())
         menu.addAction("Закрити Хмарку повністю").triggered.connect(self.ctrl.quit)
         menu_btn.setMenu(menu)
@@ -1032,8 +1079,16 @@ class Controller(QObject):
 
     def start(self):
         s = load_session()
-        if s and s.get("token") and keyring.get_password(APP_NAME, s.get("username", "")):
-            self.open_main(s, show=not self.background)
+        if s and s.get("server") and s.get("username"):
+            aid = account_id(s["server"], s["username"])
+            token = keyring.get_password(SESSION_SERVICE, aid) or s.get("token")
+            if token:
+                s["token"] = token
+                self.open_main(s, show=not self.background)
+                return
+        accounts = saved_accounts()
+        if accounts:
+            self.remember_and_open(accounts[0], show=not self.background)
         else:
             self.open_auth(prefill=s)
 
@@ -1045,11 +1100,26 @@ class Controller(QObject):
         self.auth.show()
 
     def on_authed(self, data):
-        save_session({"server": data["server"], "username": data["username"], "token": data["token"]})
+        remember_account(data)
         if self.auth:
             self.auth.close()
             self.auth = None
         self.open_main(data, show=True)
+
+    def remember_and_open(self, session, show=True):
+        remember_account(session)
+        session = dict(session)
+        self.main = None
+        self.open_main(session, show)
+
+    def switch_account(self, session):
+        if self.main:
+            self.main.shutdown()
+            self.main.hide()
+            self.main.deleteLater()
+            self.main = None
+        remember_account(session)
+        self.open_main(dict(session), show=True)
 
     def open_main(self, session, show=True):
         self.main = MainWindow(self, session)
