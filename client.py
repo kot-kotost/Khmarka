@@ -580,10 +580,6 @@ class AuthWindow(QWidget):
         self.server.setPlaceholderText("Адреса сервера")
         self.user = QLineEdit(username)
         self.user.setPlaceholderText("Нік")
-        self.email = QLineEdit()
-        self.email.setPlaceholderText("Електронна пошта")
-        self.email.hide()
-        self.dev_url = ""
         self.pw = QLineEdit()
         self.pw.setPlaceholderText("Пароль")
         self.pw.setEchoMode(QLineEdit.EchoMode.Password)
@@ -596,35 +592,22 @@ class AuthWindow(QWidget):
         self.err.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.err.setStyleSheet("color:#f38688;")
         self.btn = QPushButton("Увійти")
-        self.open_btn = QPushButton("Відкрити посилання підтвердження (тестовий режим)")
-        self.open_btn.setObjectName("link")
-        self.open_btn.hide()
-        self.resend_btn = QPushButton("Надіслати лист ще раз")
-        self.resend_btn.setObjectName("link")
-        self.resend_btn.hide()
         self.switch = QPushButton("Немає акаунта? Зареєструватись")
         self.switch.setObjectName("link")
-        for w in (logo, title, self.sub, self.server, self.user, self.email, self.pw, self.pw2, self.err):
+        for w in (logo, title, self.sub, self.server, self.user, self.pw, self.pw2, self.err):
             lay.addWidget(w)
         lay.addWidget(self.btn)
-        lay.addWidget(self.open_btn)
-        lay.addWidget(self.resend_btn)
         lay.addWidget(self.switch)
         lay.addStretch()
         self.btn.clicked.connect(self.submit)
         self.switch.clicked.connect(self.toggle)
-        self.open_btn.clicked.connect(self.open_link)
-        self.resend_btn.clicked.connect(self.resend)
-        for f in (self.server, self.user, self.email, self.pw, self.pw2):
+        for f in (self.server, self.user, self.pw, self.pw2):
             f.returnPressed.connect(self.submit)
 
     def toggle(self):
         reg = self.mode == "login"
         self.mode = "register" if reg else "login"
         self.pw2.setVisible(reg)
-        self.email.setVisible(reg)
-        self.open_btn.hide()
-        self.resend_btn.hide()
         self.sub.setText("Створи акаунт" if reg else "З поверненням!")
         self.btn.setText("Зареєструватись" if reg else "Увійти")
         self.switch.setText("Вже є акаунт? Увійти" if reg else "Немає акаунта? Зареєструватись")
@@ -633,15 +616,11 @@ class AuthWindow(QWidget):
     def submit(self):
         server = self.server_url()
         u, p = self.user.text().strip().lower(), self.pw.text()
-        em = self.email.text().strip().lower()
         self.err.setStyleSheet("color:#f38688;")
         if not u or not p:
             self.err.setText("Введи нік і пароль")
             return
         if self.mode == "register":
-            if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]+$", em):
-                self.err.setText("Введи правильну електронну пошту")
-                return
             if len(p) < 8:
                 self.err.setText("Пароль має бути від 8 символів")
                 return
@@ -657,10 +636,10 @@ class AuthWindow(QWidget):
             if mode == "register":
                 priv = PrivateKey.generate()
                 data = http("POST", server, "/register", {
-                    "username": u, "email": em, "password": p, "public_key": b64e(priv.public_key),
+                    "username": u, "password": p, "public_key": b64e(priv.public_key),
                     "key_backup": make_backup(bytes(priv), p)})
-                return {"registered": True, "server": server, "username": data["username"], "email": data.get("email", em),
-                        "dev_url": data.get("dev_verification_url", ""), "priv": b64e(priv)}
+                return {"registered": True, "server": server, "username": data["username"],
+                        "priv": b64e(priv)}
             data = http("POST", server, "/login", {"username": u, "password": p})
             return {"server": server, "username": data["username"], "token": data["token"],
                     "priv": resolve_key(server, data["username"], p, data)}
@@ -672,8 +651,6 @@ class AuthWindow(QWidget):
         self.err.setStyleSheet("color:#f38688;")
         if err:
             self.err.setText(err_text(err))
-            if getattr(err, "code", 0) == 403:  # пошта ще не підтверджена
-                self.resend_btn.show()
             return
         if res.get("registered"):
             try:  # акаунт уже створено, ключ зберігаємо одразу
@@ -682,11 +659,8 @@ class AuthWindow(QWidget):
                 self.err.setText(f"Не вдалося зберегти ключ у Windows: {e}")
                 return
             self.toggle()  # повертаємось на екран входу
-            self.dev_url = res.get("dev_url", "")
-            self.open_btn.setVisible(bool(self.dev_url))
-            self.resend_btn.show()
             self.err.setStyleSheet("color:#23a55a;")
-            self.err.setText(f"Лист надіслано на {res['email']}. Відкрий посилання з листа, потім увійди.")
+            self.err.setText("Акаунт створено! Тепер увійди.")
             return
         try:
             keyring.set_password(APP_NAME, account_id(res["server"], res["username"]), res.pop("priv"))
@@ -699,29 +673,6 @@ class AuthWindow(QWidget):
     def server_url(self) -> str:
         server = self.server.text().strip() or DEFAULT_SERVER
         return server if "://" in server else "http://" + server
-
-    def open_link(self):
-        if self.dev_url:
-            QDesktopServices.openUrl(QUrl(self.dev_url))
-
-    def resend(self):
-        server, u, p = self.server_url(), self.user.text().strip().lower(), self.pw.text()
-        if not u or not p:
-            self.err.setStyleSheet("color:#f38688;")
-            self.err.setText("Введи нік і пароль, щоб надіслати лист ще раз")
-            return
-
-        def done(res, err):
-            if err:
-                self.err.setStyleSheet("color:#f38688;")
-                self.err.setText(err_text(err))
-                return
-            self.dev_url = res.get("dev_verification_url", "")
-            self.open_btn.setVisible(bool(self.dev_url))
-            self.err.setStyleSheet("color:#23a55a;")
-            self.err.setText("Лист надіслано ще раз. Перевір пошту (і папку «Спам»).")
-
-        run_bg(lambda: http("POST", server, "/verify/resend", {"username": u, "password": p}), done)
 
     def closeEvent(self, e):
         if not self._ok:
